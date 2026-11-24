@@ -400,7 +400,7 @@
       const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
       const textColor = isDark ? '#8E8E93' : '#8E8E93';
 
-      // 1. 水温图表
+      // 1. 水温图表 (固定 25°C ~ 80°C，含 50°C 温度适宜基准线)
       const ctxTemp = document.getElementById('tempChart').getContext('2d');
       if (tempChartInstance) tempChartInstance.destroy();
       tempChartInstance = new Chart(ctxTemp, {
@@ -419,18 +419,47 @@
             pointHoverRadius: 5
           }]
         },
+        plugins: [{
+          id: 'comfortBaseline',
+          afterDatasetsDraw(chart) {
+            const { ctx, chartArea, scales: { y } } = chart;
+            if (!chartArea || !y) return;
+            const yPos = y.getPixelForValue(50);
+            ctx.save();
+            ctx.beginPath();
+            ctx.setLineDash([5, 5]);
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = 'rgba(52, 199, 89, 0.85)';
+            ctx.moveTo(chartArea.left, yPos);
+            ctx.lineTo(chartArea.right, yPos);
+            ctx.stroke();
+
+            ctx.setLineDash([]);
+            ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+            ctx.fillStyle = '#34C759';
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText('50°C 温度适宜', chartArea.right - 4, yPos - 4);
+            ctx.restore();
+          }
+        }],
         options: {
           responsive: true,
           maintainAspectRatio: false,
           plugins: { legend: { display: false } },
           scales: {
             x: { grid: { display: false }, ticks: { color: textColor, maxTicksLimit: 6 } },
-            y: { grid: { color: gridColor }, ticks: { color: textColor } }
+            y: {
+              min: 25,
+              max: 80,
+              grid: { color: gridColor },
+              ticks: { color: textColor, callback: v => v + '°C' }
+            }
           }
         }
       });
 
-      // 2. 盒内温湿度同图双 Y 轴图表 (红线温度 / 蓝虚线湿度)
+      // 2. 盒内温湿度同图双 Y 轴图表 (红线温度固定 5°C ~ 40°C / 蓝虚线湿度)
       const ctxBox = document.getElementById('boxEnvChart').getContext('2d');
       if (boxChartInstance) boxChartInstance.destroy();
       boxChartInstance = new Chart(ctxBox, {
@@ -478,6 +507,8 @@
             yTemp: {
               type: 'linear',
               position: 'left',
+              min: 5,
+              max: 40,
               grid: { color: gridColor },
               ticks: { color: '#FF2D55', callback: v => v + '°C' }
             },
