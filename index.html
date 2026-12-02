@@ -145,6 +145,16 @@
       color: var(--text-sub);
       font-weight: 500;
     }
+    .chart-minmax {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 4px 12px;
+      font-size: 12px;
+      color: var(--text-sub);
+      margin: -6px 0 10px 0;
+      font-variant-numeric: tabular-nums;
+    }
     .chart-box {
       width: 100%;
       height: 190px;
@@ -214,6 +224,7 @@
         <span>📈 水温走势曲线</span>
         <span class="chart-range">最近 24 小时</span>
       </div>
+      <div class="chart-minmax" id="tempMinMax"></div>
       <div class="chart-box">
         <canvas id="tempChart"></canvas>
       </div>
@@ -225,6 +236,7 @@
         <span>📦 盒内温湿度走势</span>
         <span class="chart-range">最近 24 小时</span>
       </div>
+      <div class="chart-minmax" id="boxMinMax"></div>
       <div class="chart-box">
         <canvas id="boxEnvChart"></canvas>
       </div>
@@ -308,18 +320,18 @@
 
           if (bTemp !== null) {
             boxTElem.innerText = `${bTemp.toFixed(1)} °C`;
-            boxHElem.innerText = `${bHumi.toFixed(0)} %`;
+            boxHElem.innerText = bHumi !== null ? `${bHumi.toFixed(0)} %` : "--";
 
-            // 盒温超标警示逻辑：>= 50°C 标红预警并弹出醒目 Banner
-            if (bTemp >= 50.0) {
+            // 盒内温度分级着色：> 39°C 标红，> 33°C 标橙 (50°C 以上额外弹出高温横幅)
+            if (bTemp > 39.0) {
               boxTElem.style.color = "#FF3B30";
               boxCard.style.background = "rgba(255, 59, 48, 0.12)";
               boxCard.style.border = "1px solid rgba(255, 59, 48, 0.4)";
-              warnBanner.style.display = "flex";
-            } else if (bTemp >= 42.0) {
+              warnBanner.style.display = bTemp >= 50.0 ? "flex" : "none";
+            } else if (bTemp > 33.0) {
               boxTElem.style.color = "#FF9500";
-              boxCard.style.background = "rgba(142, 142, 147, 0.08)";
-              boxCard.style.border = "none";
+              boxCard.style.background = "rgba(255, 149, 0, 0.12)";
+              boxCard.style.border = "1px solid rgba(255, 149, 0, 0.35)";
               warnBanner.style.display = "none";
             } else {
               boxTElem.style.color = "var(--text-main)";
@@ -330,6 +342,9 @@
           } else {
             boxTElem.innerText = "--";
             boxHElem.innerText = "--";
+            boxTElem.style.color = "var(--text-main)";
+            boxCard.style.background = "rgba(142, 142, 147, 0.08)";
+            boxCard.style.border = "none";
             warnBanner.style.display = "none";
           }
 
@@ -400,7 +415,138 @@
       const gridColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
       const textColor = isDark ? '#8E8E93' : '#8E8E93';
 
-      // 1. 水温图表 (固定 25°C ~ 80°C，含 50°C 温度适宜基准线)
+      // 计算 24 小时最高/最低值及对应时间点
+      function calcExtrema(arr) {
+        let minVal = Infinity, maxVal = -Infinity, minIdx = -1, maxIdx = -1;
+        for (let i = 0; i < arr.length; i++) {
+          const v = arr[i];
+          if (v === null || v === undefined || Number.isNaN(v)) continue;
+          if (v >= maxVal) { maxVal = v; maxIdx = i; }
+          if (v <= minVal) { minVal = v; minIdx = i; }
+        }
+        return maxIdx === -1 ? null : { minVal, maxVal, minIdx, maxIdx };
+      }
+
+      const tempExt = calcExtrema(tempData);
+      const boxTExt = calcExtrema(boxTData);
+      const boxHExt = calcExtrema(boxHData);
+
+      const tempMinMaxElem = document.getElementById('tempMinMax');
+      if (tempMinMaxElem) {
+        tempMinMaxElem.innerHTML = tempExt
+          ? `<span>🔺 最高 <b style="color:#FF9500">${tempExt.maxVal.toFixed(1)}°C</b> (${labels[tempExt.maxIdx]})</span>` +
+            `<span>🔻 最低 <b style="color:#007AFF">${tempExt.minVal.toFixed(1)}°C</b> (${labels[tempExt.minIdx]})</span>`
+          : '';
+      }
+
+      const boxMinMaxElem = document.getElementById('boxMinMax');
+      if (boxMinMaxElem) {
+        const tPart = boxTExt
+          ? `<span>🌡 最高 <b style="color:#FF2D55">${boxTExt.maxVal.toFixed(1)}°C</b> · 最低 <b style="color:#FF2D55">${boxTExt.minVal.toFixed(1)}°C</b></span>`
+          : '';
+        const hPart = boxHExt
+          ? `<span>💧 最高 <b style="color:#5AC8FA">${boxHExt.maxVal.toFixed(0)}%</b> · 最低 <b style="color:#5AC8FA">${boxHExt.minVal.toFixed(0)}%</b></span>`
+          : '';
+        boxMinMaxElem.innerHTML = tPart + hPart;
+      }
+
+      function drawPillRect(ctx, x, y, w, h, r) {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      }
+
+      function createExtremaPlugin(seriesConfigs, getReservedRects) {
+        return {
+          id: 'extremaMarkers',
+          afterDatasetsDraw(chart) {
+            const { ctx, chartArea } = chart;
+            if (!chartArea) return;
+            const placed = getReservedRects ? getReservedRects(chart) : [];
+            const overlaps = (a, b) =>
+              !(a.x + a.w + 3 < b.x || b.x + b.w + 3 < a.x || a.y + a.h + 2 < b.y || b.y + b.h + 2 < a.y);
+
+            ctx.save();
+            ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+
+            seriesConfigs.forEach(cfg => {
+              const ds = chart.data.datasets[cfg.datasetIndex];
+              const meta = chart.getDatasetMeta(cfg.datasetIndex);
+              if (!ds || !meta || meta.hidden) return;
+              const ext = calcExtrema(ds.data);
+              if (!ext) return;
+
+              const points = [{ idx: ext.maxIdx, val: ext.maxVal, labelPrefix: '最高 ', isMax: true }];
+              if (ext.minIdx !== ext.maxIdx) {
+                points.push({ idx: ext.minIdx, val: ext.minVal, labelPrefix: '最低 ', isMax: false });
+              }
+
+              points.forEach(p => {
+                const elem = meta.data[p.idx];
+                if (!elem) return;
+                const px = elem.x;
+                const py = Math.min(Math.max(elem.y, chartArea.top + 3), chartArea.bottom - 3);
+
+                // 高亮极值圆点
+                ctx.beginPath();
+                ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+                ctx.fillStyle = isDark ? '#1C1C1E' : '#FFFFFF';
+                ctx.fill();
+                ctx.beginPath();
+                ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+                ctx.fillStyle = cfg.color;
+                ctx.fill();
+
+                // 绘制极值胶囊标签并自动避让边界与重叠
+                const text = `${p.labelPrefix}${p.val.toFixed(cfg.decimals)}${cfg.unit}`;
+                const tw = ctx.measureText(text).width;
+                const w = tw + 10;
+                const h = 16;
+                const clampX = x => Math.min(Math.max(x, chartArea.left + 2), chartArea.right - w - 2);
+                const clampY = y => Math.min(Math.max(y, chartArea.top + 2), chartArea.bottom - h - 2);
+
+                const aboveY = py - 7 - h;
+                const belowY = py + 7;
+                const candidates = p.isMax
+                  ? [
+                      { x: clampX(px - w / 2), y: aboveY >= chartArea.top + 2 ? aboveY : clampY(belowY), w, h },
+                      { x: clampX(px - w / 2), y: clampY(belowY), w, h },
+                      { x: clampX(px + 6), y: clampY(py - h / 2), w, h },
+                      { x: clampX(px - w - 6), y: clampY(py - h / 2), w, h }
+                    ]
+                  : [
+                      { x: clampX(px - w / 2), y: belowY + h <= chartArea.bottom - 2 ? belowY : clampY(aboveY), w, h },
+                      { x: clampX(px - w / 2), y: clampY(aboveY), w, h },
+                      { x: clampX(px + 6), y: clampY(py - h / 2), w, h },
+                      { x: clampX(px - w - 6), y: clampY(py - h / 2), w, h }
+                    ];
+
+                const chosen = candidates.find(c => !placed.some(r => overlaps(c, r))) || candidates[0];
+                placed.push(chosen);
+
+                drawPillRect(ctx, chosen.x, chosen.y, chosen.w, chosen.h, 5);
+                ctx.fillStyle = isDark ? 'rgba(28, 28, 30, 0.86)' : 'rgba(255, 255, 255, 0.9)';
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = cfg.borderAlphaColor;
+                ctx.stroke();
+
+                ctx.fillStyle = cfg.color;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(text, chosen.x + chosen.w / 2, chosen.y + chosen.h / 2 + 0.5);
+              });
+            });
+            ctx.restore();
+          }
+        };
+      }
+
+      // 1. 水温图表 (固定 25°C ~ 80°C，含 50°C 温度适宜基准线与 24h 极值标注)
       const ctxTemp = document.getElementById('tempChart').getContext('2d');
       if (tempChartInstance) tempChartInstance.destroy();
       tempChartInstance = new Chart(ctxTemp, {
@@ -419,33 +565,43 @@
             pointHoverRadius: 5
           }]
         },
-        plugins: [{
-          id: 'comfortBaseline',
-          afterDatasetsDraw(chart) {
-            const { ctx, chartArea, scales: { y } } = chart;
-            if (!chartArea || !y) return;
-            const yPos = y.getPixelForValue(50);
-            ctx.save();
-            ctx.beginPath();
-            ctx.setLineDash([5, 5]);
-            ctx.lineWidth = 1.5;
-            ctx.strokeStyle = 'rgba(52, 199, 89, 0.85)';
-            ctx.moveTo(chartArea.left, yPos);
-            ctx.lineTo(chartArea.right, yPos);
-            ctx.stroke();
+        plugins: [
+          {
+            id: 'comfortBaseline',
+            afterDatasetsDraw(chart) {
+              const { ctx, chartArea, scales: { y } } = chart;
+              if (!chartArea || !y) return;
+              const yPos = y.getPixelForValue(50);
+              ctx.save();
+              ctx.beginPath();
+              ctx.setLineDash([5, 5]);
+              ctx.lineWidth = 1.5;
+              ctx.strokeStyle = 'rgba(52, 199, 89, 0.85)';
+              ctx.moveTo(chartArea.left, yPos);
+              ctx.lineTo(chartArea.right, yPos);
+              ctx.stroke();
 
-            ctx.setLineDash([]);
-            ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-            ctx.fillStyle = '#34C759';
-            ctx.textAlign = 'right';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText('50°C 温度适宜', chartArea.right - 4, yPos - 4);
-            ctx.restore();
-          }
-        }],
+              ctx.setLineDash([]);
+              ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+              ctx.fillStyle = '#34C759';
+              ctx.textAlign = 'right';
+              ctx.textBaseline = 'bottom';
+              ctx.fillText('50°C 温度适宜', chartArea.right - 4, yPos - 4);
+              ctx.restore();
+            }
+          },
+          createExtremaPlugin(
+            [{ datasetIndex: 0, unit: '°C', decimals: 1, color: '#FF9500', borderAlphaColor: 'rgba(255, 149, 0, 0.45)' }],
+            chart => {
+              const yPos = chart.scales.y.getPixelForValue(50);
+              return [{ x: chart.chartArea.right - 82, y: yPos - 18, w: 80, h: 16 }];
+            }
+          )
+        ],
         options: {
           responsive: true,
           maintainAspectRatio: false,
+          layout: { padding: { top: 8 } },
           plugins: { legend: { display: false } },
           scales: {
             x: { grid: { display: false }, ticks: { color: textColor, maxTicksLimit: 6 } },
@@ -459,7 +615,7 @@
         }
       });
 
-      // 2. 盒内温湿度同图双 Y 轴图表 (红线温度固定 5°C ~ 40°C / 蓝虚线湿度)
+      // 2. 盒内温湿度同图双 Y 轴图表 (红线温度固定 5°C ~ 40°C / 蓝虚线湿度，含 24h 极值标注)
       const ctxBox = document.getElementById('boxEnvChart').getContext('2d');
       if (boxChartInstance) boxChartInstance.destroy();
       boxChartInstance = new Chart(ctxBox, {
@@ -492,6 +648,11 @@
             }
           ]
         },
+        plugins: [
+          createExtremaPlugin([
+            { datasetIndex: 0, unit: '°C', decimals: 1, color: '#FF2D55', borderAlphaColor: 'rgba(255, 45, 85, 0.4)' }
+          ])
+        ],
         options: {
           responsive: true,
           maintainAspectRatio: false,
